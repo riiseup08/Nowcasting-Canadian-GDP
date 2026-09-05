@@ -40,83 +40,15 @@ def _load_artifacts():
     if METRICS_FILE.exists():
         with open(METRICS_FILE) as f:
             _metrics = json.load(f)
-    _df = pd.read_csv(CSV_PATH, parse_dates=["date"])
+    _df = pd.read_csv(CSV_PATH, parse_dates=["date"]).sort_values("date").reset_index(drop=True)
     _train = _df[_df[TARGET].notna()].copy()
 
 
 def _run_all_models():
-    """Fit 5 models and return (nowcasts_list, predictions_df)."""
-    from sklearn.linear_model import LinearRegression, Ridge
-    from sklearn.svm import SVR
-    from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
-    from sklearn.model_selection import TimeSeriesSplit
-    from sklearn.metrics import mean_absolute_error
-    from sklearn.preprocessing import StandardScaler
-
+    """Use the same chronological evaluation as the dashboard."""
+    from evaluation import compute_all_models
     _load_artifacts()
-    train = _train
-    X = train[_feature_cols]
-    y = train[TARGET]
-    latest = _df.iloc[[-1]]
-    X_now = latest[_feature_cols]
-
-    tscv = TimeSeriesSplit(n_splits=4)
-
-    def cv_mae_score(model, X, y):
-        scores = []
-        for tr, te in tscv.split(X):
-            m = model.__class__(**model.get_params())
-            m.fit(X.iloc[tr], y.iloc[tr])
-            preds = m.predict(X.iloc[te])
-            scores.append(mean_absolute_error(y.iloc[te], preds))
-        avg = float(np.mean(scores))
-        pct = 100 * avg / float(y.mean())
-        return avg, pct
-
-    nowcasts = []
-    predictions = pd.DataFrame({"date": train["date"]})
-
-    models = [
-        ("OLS Regression", LinearRegression()),
-        ("Ridge Regression", Ridge(alpha=1.0, random_state=42)),
-    ]
-    # SVR needs scaled data
-    scaler = StandardScaler()
-    X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
-    X_now_scaled = pd.DataFrame(scaler.transform(X_now), columns=X_now.columns, index=X_now.index)
-
-    for name, model_obj in models:
-        cv_mae_v, cv_pct_v = cv_mae_score(model_obj, X, y)
-        model_obj.fit(X, y)
-        nowcasts.append({"name": name, "pred": float(model_obj.predict(X_now)[0]),
-                         "cv_mae": cv_mae_v, "cv_pct": cv_pct_v})
-        predictions[name] = model_obj.predict(X)
-
-    # SVR
-    svr = SVR(kernel="rbf", C=100, gamma="scale")
-    cv_mae_v, cv_pct_v = cv_mae_score(svr, X_scaled, y)
-    svr.fit(X_scaled, y)
-    nowcasts.append({"name": "SVR (RBF)", "pred": float(svr.predict(X_now_scaled)[0]),
-                     "cv_mae": cv_mae_v, "cv_pct": cv_pct_v})
-    predictions["SVR (RBF)"] = svr.predict(X_scaled)
-
-    # Gradient Boosting
-    gbr = GradientBoostingRegressor(n_estimators=100, learning_rate=0.1, max_depth=3, random_state=42)
-    cv_mae_v, cv_pct_v = cv_mae_score(gbr, X, y)
-    gbr.fit(X, y)
-    nowcasts.append({"name": "Gradient Boosting", "pred": float(gbr.predict(X_now)[0]),
-                     "cv_mae": cv_mae_v, "cv_pct": cv_pct_v})
-    predictions["Gradient Boosting"] = gbr.predict(X)
-
-    # Random Forest
-    rf = RandomForestRegressor(n_estimators=100, random_state=42)
-    cv_mae_v, cv_pct_v = cv_mae_score(rf, X, y)
-    rf.fit(X, y)
-    nowcasts.append({"name": "Random Forest", "pred": float(rf.predict(X_now)[0]),
-                     "cv_mae": cv_mae_v, "cv_pct": cv_pct_v})
-    predictions["Random Forest"] = rf.predict(X)
-
-    return nowcasts, predictions
+    return compute_all_models(_df, _feature_cols)
 
 
 # ── Public tool functions ─────────────────────────────────────────────────────
@@ -130,15 +62,16 @@ def get_nowcast() -> str:
     actual_val = float(actual) if not pd.isna(actual) else None
     latest_date = latest["date"].iloc[0].date()
 
-    lines = [f"**GDP Nowcast for {latest_date}**\n"]
+    kind = "Nowcast" if actual_val is None else "Fitted estimate"
+    lines = [f"**GDP {kind} for {latest_date}**\n"]
     if actual_val is not None:
-        lines.append(f"Actual published GDP: ${actual_val:,.0f}M\n")
+        lines.append(f"Actual published GDP: ${actual_val:,.0f}M. Estimates include this observation in training; residuals are not forecast errors.\n")
     else:
         lines.append("Actual GDP: Not yet published (true forward nowcast)\n")
 
     for r in nowcasts:
         err = abs(r["pred"] - actual_val) if actual_val is not None else None
-        err_str = f" (error: ${err:,.0f}M, {100*err/actual_val:.2f}%)" if err is not None else ""
+        err_str = f" (in-sample residual: ${err:,.0f}M, {100*err/actual_val:.2f}%)" if err is not None and actual_val != 0 else ""
         lines.append(f"- **{r['name']}**: ${r['pred']:,.0f}M{err_str}")
 
     # Best model
@@ -155,7 +88,7 @@ def get_model_comparison() -> str:
     actual = latest[TARGET].iloc[0]
     actual_val = float(actual) if not pd.isna(actual) else None
 
-    lines = ["## Model Comparison\n"]
+    lines = ["## Model Comparison\n", "Revised-data chronological CV; not a real-time vintage backtest. When GDP is published, latest-month errors below are in-sample residuals.\n"]
     lines.append(f"| {'Model':<22} | {'Nowcast':>12} | {'Error':>12} | {'Error %':>8} | {'CV MAE':>12} | {'CV MAE %':>8} |")
     lines.append("|" + "-" * 24 + "|" + "-" * 14 + "|" + "-" * 14 + "|" + "-" * 10 + "|" + "-" * 14 + "|" + "-" * 10 + "|")
 

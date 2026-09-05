@@ -24,10 +24,8 @@ from pathlib import Path
 from datetime import date
 
 import pandas as pd
-import numpy as np
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.model_selection import TimeSeriesSplit
-from sklearn.metrics import mean_absolute_error
+from evaluation import prepare_data, evaluate_model
 import joblib
 
 warnings.filterwarnings("ignore")
@@ -60,8 +58,7 @@ def train_model(df: pd.DataFrame):
 
     feature_cols = [c for c in df.columns if c not in ["date", TARGET]]
 
-    # Training set = rows where GDP target is published
-    train = df[df[TARGET].notna()].copy()
+    df, train = prepare_data(df, feature_cols)
     X = train[feature_cols]
     y = train[TARGET]
 
@@ -70,17 +67,9 @@ def train_model(df: pd.DataFrame):
     print(f"  Date range:    {train['date'].min().date()} to {train['date'].max().date()}")
 
     # ── TimeSeries Cross-Validation ──────────────────────────────────────
-    tscv = TimeSeriesSplit(n_splits=4)
     model = RandomForestRegressor(n_estimators=100, random_state=42)
-    scores = []
-
-    for tr, te in tscv.split(X):
-        model.fit(X.iloc[tr], y.iloc[tr])
-        preds = model.predict(X.iloc[te])
-        scores.append(mean_absolute_error(y.iloc[te], preds))
-
-    avg_mae = float(np.mean(scores))
-    mae_pct = 100 * avg_mae / float(y.mean())
+    avg_mae, _ = evaluate_model(model, X, y)
+    mae_pct = 100 * avg_mae / abs(float(y.mean())) if y.mean() != 0 else None
 
     # ── Refit on all training data ───────────────────────────────────────
     model.fit(X, y)
@@ -111,11 +100,11 @@ def train_model(df: pd.DataFrame):
     actual_val = float(actual) if not pd.isna(actual) else None
 
     print(f"\n  {'=' * 45}")
-    kind = "NOWCAST (GDP not yet published)" if actual_val is None else "LATEST-MONTH ESTIMATE"
+    kind = "NOWCAST (GDP not yet published)" if actual_val is None else "IN-SAMPLE FITTED ESTIMATE"
     print(f"  {kind} for {latest['date'].iloc[0].date()}: {nowcast:,.0f}")
     if actual_val is not None:
-        print(f"  Actual published:  {actual_val:,.0f}  (error {abs(nowcast - actual_val):,.0f})")
-    print(f"  CV Avg MAE:        {avg_mae:,.1f}  ({mae_pct:.2f}% of mean GDP)")
+        print(f"  Actual published:  {actual_val:,.0f}  (training residual {abs(nowcast - actual_val):,.0f})")
+    print(f"  CV Avg MAE:        {avg_mae:,.1f}  (relative MAE: {mae_pct}% of mean GDP)")
     print(f"  {'=' * 45}")
 
     print(f"\n  -> Model saved:      {MODEL_FILE}")
