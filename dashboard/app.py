@@ -109,87 +109,10 @@ def load_data() -> pd.DataFrame:
     return df
 
 
+@st.cache_data
 def compute_all_models(df: pd.DataFrame, feature_cols: list):
-    """
-    Fit 5 models and return:
-      - nowcasts: list of dicts (name, pred, cv_mae, cv_pct) for latest month
-      - predictions_df: DataFrame with date + one column per model's in-sample predictions
-    """
-    from sklearn.linear_model import LinearRegression, Ridge
-    from sklearn.svm import SVR
-    from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
-    from sklearn.model_selection import TimeSeriesSplit
-    from sklearn.metrics import mean_absolute_error
-    from sklearn.preprocessing import StandardScaler
-
-    train = df[df[TARGET].notna()]
-    X = train[feature_cols]
-    y = train[TARGET]
-    dates = train["date"]
-    latest = df.iloc[[-1]]
-    X_now = latest[feature_cols]
-
-    tscv = TimeSeriesSplit(n_splits=4)
-
-    def cv_mae_score(model, X, y):
-        scores = []
-        for tr, te in tscv.split(X):
-            m = model.__class__(**model.get_params())
-            m.fit(X.iloc[tr], y.iloc[tr])
-            preds = m.predict(X.iloc[te])
-            scores.append(mean_absolute_error(y.iloc[te], preds))
-        avg = float(np.mean(scores))
-        pct = 100 * avg / float(y.mean())
-        return avg, pct
-
-    nowcasts = []
-    predictions = pd.DataFrame({"date": dates})
-
-    # 1. OLS
-    ols = LinearRegression()
-    cv_mae_val, cv_pct_val = cv_mae_score(ols, X, y)
-    ols.fit(X, y)
-    nowcasts.append({"name": "OLS Regression", "pred": float(ols.predict(X_now)[0]),
-                     "cv_mae": cv_mae_val, "cv_pct": cv_pct_val})
-    predictions["OLS Regression"] = ols.predict(X)
-
-    # 2. Ridge
-    ridge = Ridge(alpha=1.0, random_state=42)
-    cv_mae_val, cv_pct_val = cv_mae_score(ridge, X, y)
-    ridge.fit(X, y)
-    nowcasts.append({"name": "Ridge Regression", "pred": float(ridge.predict(X_now)[0]),
-                     "cv_mae": cv_mae_val, "cv_pct": cv_pct_val})
-    predictions["Ridge Regression"] = ridge.predict(X)
-
-    # 3. SVR (scaled)
-    scaler = StandardScaler()
-    X_scaled = pd.DataFrame(scaler.fit_transform(X), columns=X.columns, index=X.index)
-    X_now_scaled = pd.DataFrame(scaler.transform(X_now), columns=X_now.columns, index=X_now.index)
-    svr = SVR(kernel="rbf", C=100, gamma="scale")
-    cv_mae_val, cv_pct_val = cv_mae_score(svr, X_scaled, y)
-    svr.fit(X_scaled, y)
-    nowcasts.append({"name": "SVR (RBF)", "pred": float(svr.predict(X_now_scaled)[0]),
-                     "cv_mae": cv_mae_val, "cv_pct": cv_pct_val})
-    predictions["SVR (RBF)"] = svr.predict(X_scaled)
-
-    # 4. Gradient Boosting
-    gbr = GradientBoostingRegressor(n_estimators=100, learning_rate=0.1,
-                                     max_depth=3, random_state=42)
-    cv_mae_val, cv_pct_val = cv_mae_score(gbr, X, y)
-    gbr.fit(X, y)
-    nowcasts.append({"name": "Gradient Boosting", "pred": float(gbr.predict(X_now)[0]),
-                     "cv_mae": cv_mae_val, "cv_pct": cv_pct_val})
-    predictions["Gradient Boosting"] = gbr.predict(X)
-
-    # 5. Random Forest
-    rf = RandomForestRegressor(n_estimators=100, random_state=42)
-    cv_mae_val, cv_pct_val = cv_mae_score(rf, X, y)
-    rf.fit(X, y)
-    nowcasts.append({"name": "Random Forest", "pred": float(rf.predict(X_now)[0]),
-                     "cv_mae": cv_mae_val, "cv_pct": cv_pct_val})
-    predictions["Random Forest"] = rf.predict(X)
-
-    return nowcasts, predictions
+    from evaluation import compute_all_models as evaluate
+    return evaluate(df, feature_cols)
 
 
 # ── Page config ──────────────────────────────────────────────────────────────
@@ -209,7 +132,7 @@ st.markdown(
 
 # ── Load artifacts ───────────────────────────────────────────────────────────
 model, feature_cols, metrics = load_model()  # RF model for feature importance
-df = load_data()
+df = load_data().sort_values("date").reset_index(drop=True)
 
 # ── Compute all models ───────────────────────────────────────────────────────
 all_nowcasts, pred_df = compute_all_models(df, feature_cols)
@@ -232,19 +155,15 @@ col1, col2, col3, col4 = st.columns(4)
 
 with col1:
     st.metric(
-        label=f"Best Nowcast — {latest_date}",
+        label=f"RF {'Nowcast' if actual_val is None else 'Fitted Estimate'} — {latest_date}",
         value=f"${rf_nowcast:,.0f}M",
         delta=None if actual_val is None else f"Actual: ${actual_val:,.0f}M",
         delta_color="off",
     )
 
 with col2:
-    if metrics:
-        cv_mae = metrics.get("cv_avg_mae", 0)
-        cv_pct = metrics.get("cv_mae_pct", 0)
-        st.metric(label="RF CV Avg MAE", value=f"${cv_mae:,.0f}M", delta=f"{cv_pct:.2f}% of mean GDP")
-    else:
-        st.metric(label="RF CV Avg MAE", value="Run train_model.py first")
+    st.metric(label="RF CV Avg MAE", value=f"${rf_result['cv_mae']:,.0f}M",
+              delta=f"{rf_result['cv_pct']:.2f}% of mean GDP")
 
 with col3:
     st.metric(
@@ -257,7 +176,7 @@ with col3:
 with col4:
     if actual_val is not None:
         rf_err = abs(rf_nowcast - actual_val)
-        st.metric(label=f"RF Error", value=f"${rf_err:,.0f}M", delta=f"{100*rf_err/actual_val:.2f}%")
+        st.metric(label="RF In-Sample Residual", value=f"${rf_err:,.0f}M", delta=f"{100*rf_err/actual_val:.2f}%" if actual_val != 0 else None)
     else:
         st.info("GDP not yet published — true forward nowcast.")
 
@@ -271,7 +190,10 @@ if "mfg_imputed" in df.columns and bool(latest["mfg_imputed"].iloc[0]):
     )
 
 # ── Chart: all models over time ──────────────────────────────────────────────
-st.subheader("Actual vs All Model Predictions")
+st.subheader("Actual vs Held-Out Model Predictions")
+st.caption("Each historical prediction uses only earlier training observations. The initial training window has no held-out predictions. These revised-data backtests do not reproduce historical release dates or data vintages.")
+if actual_val is not None:
+    st.info("Latest GDP is already published: the latest-month estimates were fitted using that observation. Their residuals are not forecast accuracy.")
 
 model_colors = {
     "OLS Regression": "#1f77b4",
@@ -302,7 +224,7 @@ for name in ["OLS Regression", "Ridge Regression", "SVR (RBF)",
 # Nowcast star marker (use RF as the primary nowcast)
 fig.add_trace(go.Scatter(
     x=latest["date"], y=[rf_nowcast],
-    mode="markers", name=f"Nowcast ({latest_date})",
+    mode="markers", name=f"RF {'Nowcast' if actual_val is None else 'Fitted Estimate'} ({latest_date})",
     marker=dict(color="red", size=14, symbol="star"),
 ))
 
@@ -317,6 +239,7 @@ st.plotly_chart(fig, use_container_width=True)
 
 # ── Feature importance ───────────────────────────────────────────────────────
 st.subheader("🔥 Feature Importance (Top 10) — Random Forest")
+st.caption("From the saved model artifact; retrain to update these importances.")
 
 importance = pd.DataFrame({
     "feature": feature_cols,
@@ -345,9 +268,9 @@ for r in all_nowcasts:
     err_pct = 100 * err / actual_val if actual_val is not None and actual_val != 0 else None
     comp_data.append({
         "Model": r["name"],
-        "Nowcast ($M)": f"${r['pred']:,.0f}",
-        "Error ($M)": f"${err:,.0f}" if err is not None else "N/A",
-        "Error (%)": f"{err_pct:.2f}%" if err_pct is not None else "N/A",
+        "Latest Estimate ($M)": f"${r['pred']:,.0f}",
+        "In-Sample Residual ($M)": f"${err:,.0f}" if err is not None else "N/A",
+        "In-Sample Residual (%)": f"{err_pct:.2f}%" if err_pct is not None else "N/A",
         "CV MAE ($M)": f"${r['cv_mae']:,.0f}",
         "CV MAE (%)": f"{r['cv_pct']:.2f}%",
     })
@@ -360,7 +283,7 @@ best = min(all_nowcasts, key=lambda r: r["cv_mae"])
 st.info(f"🏆 **Best model by CV MAE:** {best['name']} (${best['cv_mae']:,.0f}M, {best['cv_pct']:.2f}%)")
 
 # ── TimeSeries CV details ────────────────────────────────────────────────────
-st.subheader("📈 TimeSeries Cross-Validation Summary (Random Forest)")
+st.subheader("📈 Saved Training Run (Random Forest)")
 
 if metrics:
     cv_info = [

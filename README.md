@@ -107,7 +107,17 @@ You can also write to a **PostgreSQL / Supabase** database instead (see the [Sup
 | **Gradient Boosting** | Tree ensemble | Sequential ensemble — each tree corrects the previous one's errors |
 | **Random Forest** | Tree ensemble | Bagging ensemble of 100 trees — the primary production model |
 
-Each model is evaluated with **4-fold TimeSeries cross-validation** (respecting temporal order — no look-ahead) and produces a nowcast for the latest month. The best model by CV MAE is highlighted automatically.
+The dashboard and agent share **4-fold chronological cross-validation** in
+`evaluation.py`. SVR scaling is fitted inside each training fold. Historical
+chart lines contain held-out predictions; the initial training window is blank.
+Latest-month predictions are refitted on all published GDP observations. When
+GDP for that month is already published, they are **in-sample fitted estimates**,
+and their residuals must not be interpreted as forecast accuracy.
+
+These are **revised-data backtests**, not real-time performance estimates:
+historical data vintages and publication delays are not reconstructed. The
+notebook retains its exploratory implementation and has not yet been migrated
+to the shared evaluator. Use the dashboard/agent evaluator for the corrected CV.
 
 ---
 
@@ -293,7 +303,10 @@ Point Streamlit Cloud at this repo with main file `dashboard/app.py`. The app wi
 | Gradient Boosting | $2,351,493M | $1,410M (0.06%) | $105,850M (5.92%) |
 | **Random Forest** | **$2,348,573M** | **$4,330M (0.18%)** | **$107,944M (6.03%)** |
 
-**Random Forest** achieves the lowest nowcast error (`$4,330M`, 0.18%), while **Ridge Regression** has the lowest cross-validated MAE (`$59,790M`, 3.34% of mean GDP).
+The sample latest-month differences above are **in-sample residuals**, not
+out-of-sample nowcast errors. They do not establish which model forecasts best.
+The sample CV figures predate the shared evaluator; rerun evaluation for updated
+scores. Model selection uses chronological CV MAE.
 
 > **Note:** Results will differ each time you run the pipeline due to updated StatCan data.
 
@@ -377,3 +390,17 @@ streamlit, plotly, joblib
 langgraph, langchain-core, openai
 sqlalchemy, python-dotenv
 jupyter
+
+## Evaluation regression tests
+
+```bash
+python -m pip install pytest
+python -m pytest -q
+```
+
+Tests use synthetic data and require no network, warehouse, API keys, or saved
+model binaries. CI runs them on pushes and pull requests. They check fold-local
+scaling, held-out predictions, chronological sorting, unpublished GDP targets,
+and invalid-input handling. `train_model.py` shares the validation and CV helper.
+The dashboard's RF metric card uses the current evaluation; the saved-artifact
+summary and feature importances still describe the last saved training run.
