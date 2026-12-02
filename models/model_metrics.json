@@ -1,11 +1,11 @@
 {
-  "training_date": "2026-11-01",
-  "training_rows": 356,
+  "training_date": "2026-12-02",
+  "training_rows": 357,
   "n_features": 22,
-  "cv_avg_mae": 111493.06112676059,
-  "cv_mae_pct": 6.209721501005338,
+  "cv_avg_mae": 114391.37904929579,
+  "cv_mae_pct": 6.3618086270703635,
   "date_min": "1997-01-01",
-  "date_max": "2026-08-01",
+  "date_max": "2026-09-01",
   "model_type": "RandomForestRegressor",
   "n_estimators": 100
 }
